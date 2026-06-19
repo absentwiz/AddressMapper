@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Virtual environment
+.venv/
+venv/
+
+# PyInstaller build artifacts
+build/
+dist/
+*.spec
+
+# OS files
+Thumbs.db
+.DS_Store
+
+# Data: only the curated demo sample is tracked; never commit real client files
+sample_data/*
+!sample_data/sample_addresses.csv

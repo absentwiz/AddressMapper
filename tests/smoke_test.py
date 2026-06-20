@@ -129,6 +129,50 @@ def test_messy_headers_and_encoding():
     print("OK messy headers + cp1252 encoding round-trip")
 
 
+def test_parse_pasted():
+    # One address per line.
+    pairs = io_addresses.parse_pasted(
+        "1600 Pennsylvania Ave NW, Washington, DC 20500\n"
+        "101 Independence Ave SE, Washington, DC 20540\n")
+    assert len(pairs) == 2 and pairs[0][1].startswith("1600 Pennsylvania")
+    # Spreadsheet rows with a header line (tab-delimited, separate columns).
+    tsv = ("Name\tStreet\tCity\tState\tZip\n"
+           "White House\t1600 Pennsylvania Ave NW\tWashington\tDC\t20500\n")
+    p2 = io_addresses.parse_pasted(tsv)
+    assert len(p2) == 1 and p2[0][0] == "White House"
+    assert p2[0][1] == "1600 Pennsylvania Ave NW, Washington, DC 20500"
+    # Single combined-address column with a garbage-ish header.
+    p3 = io_addresses.parse_pasted("Location\n101 Independence Ave SE, Washington, DC 20540\n")
+    assert len(p3) == 1 and p3[0][1].startswith("101 Independence")
+    print("OK parse pasted text")
+
+
+def test_duplicates():
+    t = io_addresses.load(SAMPLE)
+    assert t.validate(0)[0] is True
+    # Paste the same address as row 0; the repeat must be flagged duplicate.
+    io_addresses.append_pairs(t, [("dupe", "1600 Pennsylvania Ave NW, Washington, DC 20500")])
+    last = len(t.df) - 1
+    assert t.validate(last) == (False, "duplicate")
+    assert t.validate(0)[0] is True  # first occurrence stays valid
+    print("OK duplicate detection")
+
+
+def test_save_with_colors():
+    t = io_addresses.load(SAMPLE)
+    colors = {0: {"red", "green"}, 3: {"blue"}}
+    with tempfile.TemporaryDirectory() as d:
+        out = os.path.join(d, "tagged.csv")
+        n = t.save_with_colors(out, colors, ["red", "green", "blue", "yellow", "orange"])
+        assert n == 18
+        back = pd.read_csv(out, dtype=str, keep_default_na=False)
+        for col in ("Red", "Green", "Blue", "Yellow", "Orange"):
+            assert col in back.columns
+        assert back.iloc[0]["Red"] == "TRUE" and back.iloc[0]["Green"] == "TRUE"
+        assert back.iloc[0]["Blue"] == "" and back.iloc[3]["Blue"] == "TRUE"
+    print("OK save with color columns")
+
+
 def test_gui_imports():
     import addressmapper.app  # noqa: F401  (constructs nothing at import time)
     print("OK GUI module imports")
@@ -139,10 +183,13 @@ def test_gui_loads_list():
     app = appmod.AddressMapperApp()
     app.update()
     app.table = io_addresses.load(SAMPLE)
-    invalid = app._populate_list()
-    assert invalid == 0
+    counts = app._populate_list()
+    assert counts["valid"] == 18 and counts["duplicate"] == 0
     assert len(app.tree.get_children()) == 18
     assert app.tree.set("0", "address") == ADDR0
+    # Icon generation for a multi-color pin must not error.
+    app.colors_by_pos[0] = {"red", "blue"}
+    _ = app._icon_for(0)
     app.destroy()
     print("OK GUI builds split layout and populates list")
 
@@ -154,6 +201,9 @@ if __name__ == "__main__":
     test_save_roundtrip()
     test_validation_and_standardize()
     test_messy_headers_and_encoding()
+    test_parse_pasted()
+    test_duplicates()
+    test_save_with_colors()
     test_gui_imports()
     test_gui_loads_list()
     print("\nAll smoke tests passed.")

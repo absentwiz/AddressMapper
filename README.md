@@ -1,28 +1,38 @@
 # AddressMapper
 
-Load a list of addresses, plot them on a road map, pick the ones you want for a
-single field-visit route, and save that reduced list back out in the same file
-format. Built for coarse mapping-grade route planning, not survey precision.
+Load or paste a list of addresses, plot them on a road map, tag pins with color
+channels for route planning, and save everything back out with the tags as
+columns. Built for coarse mapping-grade route planning, not survey precision.
 
 The window is split: a reviewable address list on the left, a road map on the
 right.
 
-1. **Load** a `.csv` or `.xlsx` file. Columns are auto-detected (either separate
-   `street` / `city` / `state` / `zip` columns or a single combined-address
-   column) and each row is parsed into a standardized one-line address in the
-   list. Rows that don't parse into a usable address (missing street, missing
-   city/ZIP, empty) are **flagged in red** with a reason.
-2. **Review** the list to confirm the parse looks right.
-3. **Show Pins** looks up coordinates for the valid rows via the free US Census
-   Geocoder (no API key, US addresses), runs in the background with a progress
-   bar, and drops the red-flagged rows. Rows that look valid but can't be
-   located are then flagged red too ("not located").
-4. **Select** which addresses go in the route by clicking pins *or* list rows.
-   Green = in, grey = out, kept in sync between the map and the list.
-   "Select all" / "Clear" toggle everything at once.
-5. **Save selected** writes only the green rows to a new file in the same format
-   and column layout as the input (CSV in -> CSV out, Excel in -> Excel out),
-   named `<original>_route.<ext>`.
+1. **Load** a `.csv` / `.xlsx` file, and/or **Paste** addresses (the "Paste…"
+   dialog accepts one address per line, or rows copied straight from a
+   spreadsheet - tab-separated columns are detected automatically). Pasted
+   addresses append to the current list. Columns are auto-detected (separate
+   `street`/`city`/`state`/`zip`, or a single combined-address column, even when
+   the header is unhelpful), and each row is parsed into a standardized one-line
+   address.
+2. **Review** the list. Rows that can't be used are **flagged in red** with a
+   reason: `empty`, `duplicate` (a repeat of an earlier address - only the first
+   is kept), or `missing …`. Flagged rows are skipped when mapping.
+3. **Show Pins** geocodes the valid rows via the free US Census Geocoder (no API
+   key, US addresses), in the background with a progress bar. Results are cached,
+   so re-running after a paste only looks up the new addresses. Rows that can't
+   be located are flagged red (`not located`).
+4. **Tag** pins with up to 5 color channels (red/green/blue/yellow/orange). A
+   pin can hold several at once - the marker shows stripes. Arm a color in the
+   **Click sets:** strip, then click pins or list rows to toggle that color.
+   With **no** color armed, clicking is navigation: click a pin to find it in
+   the list, or a list row to recenter the map on it. "Clear colors" resets all
+   tags.
+5. **Filter** the map with the **Show on map:** checkboxes (per color). A pin
+   shows if it's uncolored or has at least one visible color - e.g. uncheck all
+   but red to focus on the red group. The list always shows everything.
+6. **Save** writes every row plus a `TRUE`/blank column per color, in the input's
+   format and column layout (CSV in -> CSV out, Excel in -> Excel out), named
+   `<original>_tagged.<ext>`.
 
 ## Run from source
 

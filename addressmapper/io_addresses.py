@@ -38,18 +38,27 @@ _STREET_SUFFIXES = {
 }
 
 
+def _looks_addressish(cell) -> bool:
+    s = str(cell)
+    if _ZIP_RE.search(s):
+        return True
+    return bool(set(re.findall(r"[a-z]+", s.lower())) & _STREET_SUFFIXES)
+
+
 def _address_score(series) -> float:
     """Fraction of non-empty values that look like a street address."""
     vals = [str(v).strip() for v in series.tolist() if str(v).strip()]
     vals = vals[:80]
     if not vals:
         return 0.0
-    hits = 0
-    for v in vals:
-        tokens = set(re.findall(r"[a-z]+", v.lower()))
-        if _ZIP_RE.search(v) or (tokens & _STREET_SUFFIXES):
-            hits += 1
+    hits = sum(1 for v in vals if _looks_addressish(v))
     return hits / len(vals)
+
+
+def _norm_addr(addr: str) -> str:
+    """Normalize an address for duplicate comparison: lowercase, keep only
+    alphanumerics separated by single spaces."""
+    return re.sub(r"[^a-z0-9]+", " ", addr.lower()).strip()
 
 
 def _norm(col: str) -> str:
@@ -86,6 +95,7 @@ class AddressTable:
     combined: bool = False  # True when a single column holds the whole address
     sheet_name: str | None = None
     encoding: str = "utf-8"  # source encoding, preserved on save for CSVs
+    _duplicates: set = field(default_factory=set)  # positions that repeat an earlier address
     _detect_notes: list = field(default_factory=list)
 
     # --- detection -------------------------------------------------------
@@ -169,9 +179,27 @@ class AddressTable:
                                       self._cell(pos, self.zip_col)) if p)
         return ", ".join(p for p in (street, city, region) if p)
 
+    def compute_duplicates(self):
+        """Flag positions whose address repeats an earlier row. Call after the
+        rows change (load or paste). The first occurrence stays valid; later
+        ones become 'duplicate'. Empty rows are ignored here (they're 'empty')."""
+        seen, dup = set(), set()
+        for pos in range(len(self.df)):
+            addr = self.standardized_address(pos).strip()
+            if not addr:
+                continue
+            key = _norm_addr(addr)
+            if key in seen:
+                dup.add(pos)
+            else:
+                seen.add(key)
+        self._duplicates = dup
+
     def validate(self, pos: int) -> tuple[bool, str]:
         """Return (is_valid, reason). Invalid rows are flagged in the list and
         skipped when mapping."""
+        if pos in self._duplicates:
+            return False, "duplicate"
         if self.combined:
             addr = " ".join(self._cell(pos, self.street_col).split())
             if not addr:
@@ -182,7 +210,10 @@ class AddressTable:
         street = self._cell(pos, self.street_col)
         if not street:
             return False, "missing street"
-        if not self._cell(pos, self.zip_col) and not (
+        # A full address pasted/slotted into the street field (has a comma or a
+        # ZIP) counts as complete even without separate city/state/zip cells.
+        looks_full = ("," in street) or bool(_ZIP_RE.search(street))
+        if not looks_full and not self._cell(pos, self.zip_col) and not (
                 self._cell(pos, self.city_col) and self._cell(pos, self.state_col)):
             return False, "missing city/ZIP"
         return True, ""
@@ -208,6 +239,25 @@ class AddressTable:
             out.to_excel(path, index=False, sheet_name=self.sheet_name or "Sheet1")
         else:
             # Preserve the input's encoding so special characters round-trip.
+            out.to_csv(path, index=False, encoding=self.encoding)
+        return len(out)
+
+    def save_with_colors(self, path: str, colors_by_pos: dict, color_names) -> int:
+        """Write every row plus a TRUE/blank column per color, in the source
+        format. Original columns and order are preserved; color columns are
+        appended (suffixed if a name collides)."""
+        out = self.df.copy()
+        existing = set(out.columns)
+        for color in color_names:
+            col = color.capitalize()
+            if col in existing:
+                col = f"Tag {col}"
+            out[col] = ["TRUE" if color in colors_by_pos.get(i, ()) else ""
+                        for i in range(len(out))]
+        ext = os.path.splitext(path)[1].lower()
+        if ext in (".xlsx", ".xls"):
+            out.to_excel(path, index=False, sheet_name=self.sheet_name or "Sheet1")
+        else:
             out.to_csv(path, index=False, encoding=self.encoding)
         return len(out)
 
@@ -259,4 +309,83 @@ def load(path: str) -> AddressTable:
     df = df.reset_index(drop=True)
     if df.empty or len(df.columns) == 0:
         raise ValueError("File contains no rows or columns.")
-    return AddressTable.detect(df, path, fmt, sheet_name=sheet, encoding=encoding)
+    table = AddressTable.detect(df, path, fmt, sheet_name=sheet, encoding=encoding)
+    table.compute_duplicates()
+    return table
+
+
+# --- pasted-text input -------------------------------------------------------
+
+def _unique_headers(names) -> list:
+    seen, out = {}, []
+    for i, n in enumerate(names):
+        n = str(n).strip() or f"Column {i + 1}"
+        base, k = n, 1
+        while n in seen:
+            k += 1
+            n = f"{base} {k}"
+        seen[n] = True
+        out.append(n)
+    return out
+
+
+def parse_pasted(text: str) -> list:
+    """Parse pasted text into a list of (name, address) pairs.
+
+    Lines containing tabs are treated as spreadsheet rows (TSV) and run through
+    the same column detection as a file (so split street/city/state/zip columns
+    or a single address column both work). Otherwise each non-empty line is one
+    combined address.
+    """
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    if not lines:
+        return []
+
+    if any("\t" in ln for ln in lines):
+        rows = [ln.split("\t") for ln in lines]
+        ncols = max(len(r) for r in rows)
+        rows = [r + [""] * (ncols - len(r)) for r in rows]
+        # Header sniff: a header row has no digits, while address rows carry
+        # street numbers / ZIPs. (Suffix words like "Street" appear in headers
+        # too, so digits are the reliable discriminator.)
+        def _has_digit(cells):
+            return any(any(ch.isdigit() for ch in c) for c in cells)
+
+        header, body = None, rows
+        if len(rows) >= 2 and not _has_digit(rows[0]) and any(_has_digit(r) for r in rows[1:]):
+            header, body = rows[0], rows[1:]
+        cols = _unique_headers(header) if header else [f"Column {i + 1}" for i in range(ncols)]
+        tmp = AddressTable.detect(pd.DataFrame(body, columns=cols), "", "csv")
+        return [(tmp._cell(p, tmp.name_col) if tmp.name_col else "",
+                 tmp.standardized_address(p)) for p in range(len(body))]
+
+    # Single column (no tabs): each line is one address. Drop a leading header
+    # line (no digits while later lines have them), e.g. a copied column's title.
+    if (len(lines) >= 2 and not any(ch.isdigit() for ch in lines[0])
+            and any(any(ch.isdigit() for ch in ln) for ln in lines[1:])):
+        lines = lines[1:]
+    return [("", " ".join(ln.split())) for ln in lines]
+
+
+def make_table_from_pairs(pairs, name_col="Name", addr_col="Address") -> AddressTable:
+    """Build a fresh combined-address table from (name, address) pairs."""
+    df = pd.DataFrame({name_col: [n for n, _ in pairs], addr_col: [a for _, a in pairs]})
+    table = AddressTable.detect(df, "pasted_addresses.csv", "csv")
+    table.compute_duplicates()
+    return table
+
+
+def append_pairs(table: AddressTable, pairs):
+    """Append (name, address) pairs to an existing table, slotting each address
+    into the table's address column and the name into its name column."""
+    new_rows = []
+    for name, addr in pairs:
+        row = {c: "" for c in table.df.columns}
+        if table.street_col:
+            row[table.street_col] = addr
+        if table.name_col and name:
+            row[table.name_col] = name
+        new_rows.append(row)
+    add = pd.DataFrame(new_rows, columns=list(table.df.columns))
+    table.df = pd.concat([table.df, add], ignore_index=True)
+    table.compute_duplicates()
